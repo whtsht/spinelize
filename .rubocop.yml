@@ -1,0 +1,30 @@
+inherit_mode:
+  merge:
+    - Exclude
+
+AllCops:
+  TargetRubyVersion: 3.4
+  NewCops: enable
+  SuggestExtensions: false
+  Exclude:
+    - "test/cases/**/*"
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+
+Style/StringLiteralsInInterpolation:
+  EnforcedStyle: double_quotes
+
+Metrics:
+  Enabled: false
+
+Style/FrozenStringLiteralComment:
+  Exclude:
+    - "lib/spinelize/runtime.rb"
+
+Style/OneClassPerFile:
+  Exclude:
+    - "lib/spinelize/runtime.rb"
+
+Style/Documentation:
+  Enabled: false
