@@ -49,7 +49,7 @@ def sz_send(recv, meth, args)
   b = recv.klass.lookup(meth)
   return b.call(recv, args) if b
 
-  return !recv.klass.lookup(args[0]).nil? if meth == :respond_to?
+  return !recv.klass.lookup(args[0].to_sym).nil? if meth == :respond_to?
   return false if meth == :nil?
   return recv.klass if meth == :class
   return sz_is_a?(recv.klass, args[0]) if %i[is_a? kind_of?].include?(meth)
