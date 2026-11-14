@@ -82,7 +82,7 @@ module Spinelize
         "(#{r} = #{r} #{node.binary_operator} (#{emit(node.value, ctx)}))"
       when Prism::InstanceVariableOrWriteNode
         "(#{ivar(node, ctx)} ||= (#{emit(node.value, ctx)}))"
-      when Prism::ModuleNode then refuse(node, "module")
+      when Prism::ModuleNode then emit_module(node, ctx)
       when Prism::SingletonClassNode then refuse(node, "class << self")
       when Prism::YieldNode then refuse(node, "yield")
       when Prism::AliasMethodNode then refuse(node, "alias")
@@ -99,12 +99,29 @@ module Spinelize
       sup = node.superclass
       sup_name =
         if sup.nil? then "nil"
-        elsif sup.is_a?(Prism::ConstantReadNode) && @classes[sup.name.to_s] then sup.name.to_s
+        elsif sup.is_a?(Prism::ConstantReadNode) && @classes[sup.name.to_s] == :class then sup.name.to_s
         else refuse(node, "superclass that is not a user class (#{sup.slice})")
         end
-      head = @classes[name] ? "# reopen #{name}\n" : "#{name} = sz_class(#{name.inspect}, #{sup_name})\n"
-      @classes[name] = true
+      head = open_namespace(node, name, :class, "sz_class(#{name.inspect}, #{sup_name})")
       head + (node.body ? emit(node.body, Ctx.new(:class, name)) : "")
+    end
+
+    def emit_module(node, ctx)
+      refuse(node, "nested module") unless ctx.mode == :top
+      refuse(node, "namespaced module name") unless node.constant_path.is_a?(Prism::ConstantReadNode)
+      name = node.name.to_s
+      head = open_namespace(node, name, :module, "sz_module(#{name.inspect})")
+      head + (node.body ? emit(node.body, Ctx.new(:class, name)) : "")
+    end
+
+    def open_namespace(node, name, kind, create)
+      case @classes[name]
+      when nil
+        @classes[name] = kind
+        "#{name} = #{create}\n"
+      when kind then "# reopen #{name}\n"
+      else refuse(node, "#{name} is not a #{kind}")
+      end
     end
 
     def prologue(params, node)
@@ -134,13 +151,22 @@ module Spinelize
     end
 
     def emit_def(node, ctx)
-      refuse(node, "def self.x") if node.receiver
+      return emit_singleton_def(node, ctx) if node.receiver
       return passthrough(node, Ctx.new(:top)) if ctx.mode == :top
 
       refuse(node, "nested def") unless ctx.mode == :class
       lines, info = prologue(node.parameters, node)
       body = emit(node.body, Ctx.new(:method, ctx.cls, node.name, info))
       define(ctx.cls, node.name.inspect, lines, body)
+    end
+
+    def emit_singleton_def(node, ctx)
+      refuse(node, "def self.x") unless node.receiver.is_a?(Prism::SelfNode) &&
+                                        ctx.mode == :class && @classes[ctx.cls] == :module
+      lines, info = prologue(node.parameters, node)
+      owner = "#{ctx.cls}.klass"
+      body = emit(node.body, Ctx.new(:method, owner, node.name, info))
+      define(owner, node.name.inspect, lines, body)
     end
 
     def emit_define_method(node, ctx)
@@ -188,10 +214,12 @@ module Spinelize
 
         recv = node.receiver
         if recv.is_a?(Prism::ConstantReadNode)
-          return passthrough(node, ctx) unless @classes[recv.name.to_s]
-
-          refuse(node, "class method #{recv.name}.#{name}") unless name == :new
-          return "sz_new(#{recv.name}, #{args_array(node, ctx)})"
+          case @classes[recv.name.to_s]
+          when nil then return passthrough(node, ctx)
+          when :class
+            refuse(node, "class method #{recv.name}.#{name}") unless name == :new
+            return "sz_new(#{recv.name}, #{args_array(node, ctx)})"
+          end
         end
         r = emit(recv, ctx)
         return send_call(r, node, ctx) if SENDS.include?(name)

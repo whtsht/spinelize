@@ -85,11 +85,11 @@ class CLITest < Minitest::Test
 
   def test_convert_reports_unsupported_construct
     in_tmpdir do |dir|
-      File.write(File.join(dir, "a.rb"), "x = 1\nmodule M\nend\n")
+      File.write(File.join(dir, "a.rb"), "x = 1\nclass << self\nend\n")
       r = spinelize("convert", "a.rb", chdir: dir)
       assert_equal 1, r.exitstatus
       assert_equal "", r.stdout
-      assert_equal "spinelize: a.rb:2: unsupported: module\n", r.stderr
+      assert_equal "spinelize: a.rb:2: unsupported: class << self\n", r.stderr
     end
   end
 

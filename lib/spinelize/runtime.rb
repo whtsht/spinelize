@@ -1,5 +1,5 @@
 class SZObj
-  attr_accessor :klass, :name, :sup
+  attr_accessor :klass, :name, :sup, :singleton
   attr_reader :ivars, :mtable
 
   def initialize(klass)
@@ -7,6 +7,7 @@ class SZObj
     @ivars = {}
     @name = nil
     @sup = nil
+    @singleton = false
     @mtable = {}
   end
 
@@ -30,11 +31,29 @@ end
 SZ_CLASS = SZObj.new(nil)
 SZ_CLASS.klass = SZ_CLASS
 SZ_CLASS.name = "Class"
+SZ_MODULE = SZObj.new(SZ_CLASS)
+SZ_MODULE.name = "Module"
+SZ_CLASS.sup = SZ_MODULE
 
 def sz_class(name, sup)
   c = SZObj.new(SZ_CLASS)
   c.name = name
   c.sup = sup
+  c
+end
+
+def sz_module(name)
+  s = SZObj.new(SZ_CLASS)
+  s.singleton = true
+  s.sup = SZ_MODULE
+  m = SZObj.new(s)
+  m.name = name
+  m
+end
+
+def sz_class_of(obj)
+  c = obj.klass
+  c = c.sup while c.singleton
   c
 end
 
@@ -56,14 +75,14 @@ def sz_send(recv, meth, args)
 
   return !recv.klass.lookup(args[0].to_sym).nil? if meth == :respond_to?
   return false if meth == :nil?
-  return recv.klass if meth == :class
+  return sz_class_of(recv) if meth == :class
   return sz_is_a?(recv.klass, args[0]) if %i[is_a? kind_of?].include?(meth)
-  return recv.klass.equal?(args[0]) if meth == :instance_of?
+  return sz_class_of(recv).equal?(args[0]) if meth == :instance_of?
 
   mm = recv.klass.lookup(:method_missing)
   return mm.call(recv, [meth] + args) if mm
 
-  raise NoMethodError, "undefined method '#{meth}' for an instance of #{recv.klass.name}"
+  raise NoMethodError, "undefined method '#{meth}' for an instance of #{sz_class_of(recv).name}"
 end
 
 def sz_super(definer, recv, meth, args)
@@ -91,4 +110,4 @@ def sz_arity(args, required, rest)
 end
 
 SZ_CLASS.define(:new, ->(klass, args) { sz_new(klass, args) })
-SZ_CLASS.define(:name, ->(klass, _args) { klass.name })
+SZ_MODULE.define(:name, ->(mod, _args) { mod.name })
