@@ -36,7 +36,10 @@ SZ_MODULE.name = "Module"
 SZ_CLASS.sup = SZ_MODULE
 
 def sz_class(name, sup)
-  c = SZObj.new(SZ_CLASS)
+  s = SZObj.new(SZ_CLASS)
+  s.singleton = true
+  s.sup = sup ? sup.klass : SZ_CLASS
+  c = SZObj.new(s)
   c.name = name
   c.sup = sup
   c

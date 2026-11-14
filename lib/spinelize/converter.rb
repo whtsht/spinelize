@@ -12,6 +12,8 @@ module Spinelize
     KERNEL    = %i[puts p print pp raise fail warn format sprintf rand sleep loop lambda proc
                    require require_relative Integer Float String Array Hash exit abort gets].freeze
     SENDS     = %i[send public_send __send__].freeze
+    BUILTIN   = ((Module.instance_methods | Module.private_instance_methods | Class.instance_methods) -
+                 %i[new name respond_to? nil? is_a? kind_of? instance_of?]).freeze
     REFUSED   = %i[block_given? instance_variable_get instance_variable_set define_singleton_method
                    extend include prepend alias_method private protected public module_function
                    instance_eval instance_exec class_eval module_eval eval binding method
@@ -58,10 +60,14 @@ module Spinelize
 
     def in_body?(ctx) = %i[method dm].include?(ctx.mode)
 
-    def ivar(node, ctx)
-      refuse(node, "instance variable outside a method") unless in_body?(ctx)
-      "__s.ivars[#{node.name.inspect}]"
+    def self_ref(node, ctx, what = "self")
+      return "__s" if in_body?(ctx)
+      return ctx.cls if ctx.mode == :class
+
+      refuse(node, "#{what} at the top level")
     end
+
+    def ivar(node, ctx) = "#{self_ref(node, ctx, "instance variable")}.ivars[#{node.name.inspect}]"
 
     def emit(node, ctx)
       return "nil" if node.nil?
@@ -71,9 +77,7 @@ module Spinelize
       when Prism::DefNode then emit_def(node, ctx)
       when Prism::CallNode then emit_call(node, ctx)
       when Prism::SuperNode, Prism::ForwardingSuperNode then emit_super(node, ctx)
-      when Prism::SelfNode
-        refuse(node, "self outside a method") unless in_body?(ctx)
-        "__s"
+      when Prism::SelfNode then self_ref(node, ctx)
       when Prism::InstanceVariableReadNode then ivar(node, ctx)
       when Prism::InstanceVariableWriteNode
         "(#{ivar(node, ctx)} = #{emit(node.value, ctx)})"
@@ -161,8 +165,7 @@ module Spinelize
     end
 
     def emit_singleton_def(node, ctx)
-      refuse(node, "def self.x") unless node.receiver.is_a?(Prism::SelfNode) &&
-                                        ctx.mode == :class && @classes[ctx.cls] == :module
+      refuse(node, "def self.x") unless node.receiver.is_a?(Prism::SelfNode) && ctx.mode == :class
       lines, info = prologue(node.parameters, node)
       owner = "#{ctx.cls}.klass"
       body = emit(node.body, Ctx.new(:method, owner, node.name, info))
@@ -213,14 +216,8 @@ module Spinelize
         return passthrough(node, ctx) if OPERATORS.include?(name) || node.block
 
         recv = node.receiver
-        if recv.is_a?(Prism::ConstantReadNode)
-          case @classes[recv.name.to_s]
-          when nil then return passthrough(node, ctx)
-          when :class
-            refuse(node, "class method #{recv.name}.#{name}") unless name == :new
-            return "sz_new(#{recv.name}, #{args_array(node, ctx)})"
-          end
-        end
+        return passthrough(node, ctx) if recv.is_a?(Prism::ConstantReadNode) && !@classes[recv.name.to_s]
+
         r = emit(recv, ctx)
         return send_call(r, node, ctx) if SENDS.include?(name)
 
@@ -234,8 +231,11 @@ module Spinelize
         return emit_attr(node, ctx) if %i[attr_reader attr_writer attr_accessor].include?(name)
         return emit_define_method(node, ctx) if name == :define_method
 
-        refuse(node, "#{name} in a class body") unless KERNEL.include?(name)
-        passthrough(node, ctx)
+        return passthrough(node, ctx) if KERNEL.include?(name)
+        return send_call(ctx.cls, node, ctx) if SENDS.include?(name)
+
+        refuse(node, "#{name} in a class body") if BUILTIN.include?(name)
+        "sz_send(#{ctx.cls}, #{name.inspect}, #{args_array(node, ctx)})"
       else
         return passthrough(node, ctx) if KERNEL.include?(name)
 

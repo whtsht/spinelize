@@ -1,4 +1,3 @@
-# def self.x (class methods) is not supported yet
 class Factory
   def self.build
     new
