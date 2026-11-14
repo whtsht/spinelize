@@ -47,7 +47,7 @@ class CLITest < Minitest::Test
       File.write(File.join(dir, "a.rb"), "puts 1 + 2\n")
       r = spinelize("convert", "a.rb", chdir: dir)
       assert_equal 0, r.exitstatus, r.summary
-      assert_includes r.stdout, "class SZClass"
+      assert_includes r.stdout, "class SZObj"
       assert_includes r.stdout, "# ---- converted from a.rb ----\nputs 1 + 2\n"
     end
   end

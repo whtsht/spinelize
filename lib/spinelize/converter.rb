@@ -102,7 +102,7 @@ module Spinelize
         elsif sup.is_a?(Prism::ConstantReadNode) && @classes[sup.name.to_s] then sup.name.to_s
         else refuse(node, "superclass that is not a user class (#{sup.slice})")
         end
-      head = @classes[name] ? "# reopen #{name}\n" : "#{name} = SZClass.new(#{name.inspect}, #{sup_name})\n"
+      head = @classes[name] ? "# reopen #{name}\n" : "#{name} = sz_class(#{name.inspect}, #{sup_name})\n"
       @classes[name] = true
       head + (node.body ? emit(node.body, Ctx.new(:class, name)) : "")
     end

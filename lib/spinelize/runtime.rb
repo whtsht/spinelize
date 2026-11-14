@@ -1,9 +1,12 @@
-class SZClass
-  attr_reader :name, :superclass, :mtable
+class SZObj
+  attr_accessor :klass, :name, :sup
+  attr_reader :ivars, :mtable
 
-  def initialize(name, sup)
-    @name = name
-    @superclass = sup
+  def initialize(klass)
+    @klass = klass
+    @ivars = {}
+    @name = nil
+    @sup = nil
     @mtable = {}
   end
 
@@ -18,19 +21,21 @@ class SZClass
       b = c.mtable[meth]
       return b if b
 
-      c = c.superclass
+      c = c.sup
     end
     nil
   end
 end
 
-class SZObj
-  attr_reader :klass, :ivars
+SZ_CLASS = SZObj.new(nil)
+SZ_CLASS.klass = SZ_CLASS
+SZ_CLASS.name = "Class"
 
-  def initialize(klass)
-    @klass = klass
-    @ivars = {}
-  end
+def sz_class(name, sup)
+  c = SZObj.new(SZ_CLASS)
+  c.name = name
+  c.sup = sup
+  c
 end
 
 def sz_is_a?(klass, target)
@@ -38,7 +43,7 @@ def sz_is_a?(klass, target)
   while c
     return true if c.equal?(target)
 
-    c = c.superclass
+    c = c.sup
   end
   false
 end
@@ -62,7 +67,7 @@ def sz_send(recv, meth, args)
 end
 
 def sz_super(definer, recv, meth, args)
-  b = definer.superclass&.lookup(meth)
+  b = definer.sup&.lookup(meth)
   raise NoMethodError, "super: no superclass method '#{meth}'" unless b
 
   b.call(recv, args)
@@ -84,3 +89,6 @@ def sz_arity(args, required, rest)
 
   raise ArgumentError, "wrong number of arguments (given #{args.size}, expected #{required}#{"+" if rest})"
 end
+
+SZ_CLASS.define(:new, ->(klass, args) { sz_new(klass, args) })
+SZ_CLASS.define(:name, ->(klass, _args) { klass.name })
