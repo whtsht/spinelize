@@ -94,9 +94,8 @@ end
 
 def sz_new(klass, args)
   o = SZObj.new(klass)
-  init = klass.lookup(:initialize)
-  if init
-    init.call(o, args)
+  if klass.lookup(:initialize)
+    sz_send(o, :initialize, args)
   elsif !args.empty?
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)"
   end
