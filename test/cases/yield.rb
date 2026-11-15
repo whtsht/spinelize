@@ -1,4 +1,3 @@
-# yield is not supported yet
 class Pair
   def initialize(a, b)
     @a = a

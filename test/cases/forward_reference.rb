@@ -1,4 +1,3 @@
-# X.new for a class defined later in the file is left unconverted (the class is not known yet)
 class Factory
   def build
     Widget.new

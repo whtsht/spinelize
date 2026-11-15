@@ -1,4 +1,3 @@
-# keyword parameters are not supported yet
 class Finder
   def find(field:, value:)
     [field, value]

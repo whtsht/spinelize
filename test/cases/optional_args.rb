@@ -1,4 +1,3 @@
-# optional parameters are not supported yet
 class Greeter
   def greet(name, greeting = "hello")
     "#{greeting}, #{name}"

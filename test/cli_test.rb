@@ -47,8 +47,17 @@ class CLITest < Minitest::Test
       File.write(File.join(dir, "a.rb"), "puts 1 + 2\n")
       r = spinelize("convert", "a.rb", chdir: dir)
       assert_equal 0, r.exitstatus, r.summary
+      assert_equal "puts 1 + 2\n", r.stdout
+    end
+  end
+
+  def test_convert_prepends_the_runtime_when_a_class_needs_it
+    in_tmpdir do |dir|
+      File.write(File.join(dir, "a.rb"), "class A\n  def method_missing(name) = 1\nend\np A.new.x\n")
+      r = spinelize("convert", "a.rb", chdir: dir)
+      assert_equal 0, r.exitstatus, r.summary
       assert_includes r.stdout, "class SZObj"
-      assert_includes r.stdout, "# ---- converted from a.rb ----\nputs 1 + 2\n"
+      assert_includes r.stdout, "# ---- converted from a.rb ----\nA = sz_class(\"A\", nil)\n"
     end
   end
 
@@ -85,11 +94,11 @@ class CLITest < Minitest::Test
 
   def test_convert_reports_unsupported_construct
     in_tmpdir do |dir|
-      File.write(File.join(dir, "a.rb"), "x = 1\nclass << self\nend\n")
+      File.write(File.join(dir, "a.rb"), "class A\n  def method_missing(name)\n    yield\n  end\nend\n")
       r = spinelize("convert", "a.rb", chdir: dir)
       assert_equal 1, r.exitstatus
       assert_equal "", r.stdout
-      assert_equal "spinelize: a.rb:2: unsupported: class << self\n", r.stderr
+      assert_equal "spinelize: a.rb:3: unsupported: yield\n", r.stderr
     end
   end
 

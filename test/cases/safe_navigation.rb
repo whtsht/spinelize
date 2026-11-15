@@ -1,4 +1,3 @@
-# &. (safe navigation) is not supported yet
 class Item
   def head(s)
     s&.slice(0)

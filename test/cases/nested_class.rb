@@ -1,4 +1,3 @@
-# nested classes are not supported yet
 class Outer
   class Inner
     def hi

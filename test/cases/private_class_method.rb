@@ -1,4 +1,3 @@
-# private_class_method is not supported yet
 class Item
   private_class_method :new
 end

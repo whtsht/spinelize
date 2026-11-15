@@ -1,4 +1,3 @@
-# include of a user module is not supported yet
 module Greeting
   def greet
     "hello, " + name

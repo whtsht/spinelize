@@ -1,4 +1,3 @@
-# private is not supported yet
 class Finder
   def find(v)
     code(v)

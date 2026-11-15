@@ -1,4 +1,3 @@
-# nested modules are not supported yet
 module Outer
   module Inner
     def self.hi
