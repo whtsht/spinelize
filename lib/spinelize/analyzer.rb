@@ -297,14 +297,38 @@ module Spinelize
           name = "#{scope}::#{node.name}"
           return name if known_constant?(name)
         end
+        inherited = nesting.last && inherited_constant(nesting.last, node.name)
+        return inherited if inherited
+
         known_constant?(node.name.to_s) ? node.name.to_s : nil
       when Prism::ConstantPathNode
         return (known_constant?(node.name.to_s) ? node.name.to_s : nil) unless node.parent
 
         parent = lookup(node.parent, nesting)
-        name = parent && "#{parent}::#{node.name}"
-        name if name && known_constant?(name)
+        return unless parent
+        return inherited_constant(parent, node.name) if @classes.key?(parent)
+
+        name = "#{parent}::#{node.name}"
+        name if known_constant?(name)
       end
+    end
+
+    def inherited_constant(owner, name)
+      ancestors(owner, Set.new).each do |mod|
+        full = "#{mod}::#{name}"
+        return full if known_constant?(full)
+      end
+      nil
+    end
+
+    def ancestors(name, seen)
+      return [] unless @classes.key?(name) && seen.add?(name)
+
+      info = @classes[name]
+      mixed = ->(kind) { info.mixins.filter_map { |k, mod| mod if k == kind }.reverse }
+      sup = info.superclass.is_a?(String) ? ancestors(info.superclass, seen) : []
+      mixed.call(:prepend).flat_map { |m| ancestors(m, seen) } + [name] +
+        mixed.call(:include).flat_map { |m| ancestors(m, seen) } + sup
     end
 
     def known_constant?(name) = @classes.key?(name) || @assigned.include?(name)

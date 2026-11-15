@@ -437,6 +437,65 @@ class AnalyzerTest < Minitest::Test
     assert_equal({ "A.new" => "M::A", "CONFIG.to_s" => "M::CONFIG" }, calls)
   end
 
+  def test_resolves_constant_receivers_through_ancestors
+    result = analyze(<<~RUBY)
+      class Parent
+        module Dyn
+        end
+      end
+
+      module Mixin
+        module Tool
+        end
+      end
+
+      module Dyn
+      end
+
+      class Child < Parent
+        include Mixin
+
+        Dyn.a
+        Tool.b
+        Child::Dyn.c
+      end
+
+      Child::Tool.d
+    RUBY
+    calls = result.receiver_constants.to_h { |call, name| [call.slice, name] }
+    assert_equal({ "Dyn.a" => "Parent::Dyn", "Tool.b" => "Mixin::Tool", "Child::Dyn.c" => "Parent::Dyn",
+                   "Child::Tool.d" => "Mixin::Tool" }, calls)
+  end
+
+  def test_lexical_scope_comes_before_ancestors_and_outer_ancestors_are_not_searched
+    result = analyze(<<~RUBY)
+      class Parent
+        module Dyn
+        end
+      end
+
+      module Dyn
+      end
+
+      module Outer
+        module Dyn
+        end
+
+        class Child < Parent
+          Dyn.a
+        end
+      end
+
+      class Holder < Parent
+        class Deep
+          Dyn.b
+        end
+      end
+    RUBY
+    calls = result.receiver_constants.to_h { |call, name| [call.slice, name] }
+    assert_equal({ "Dyn.a" => "Outer::Dyn", "Dyn.b" => "Dyn" }, calls)
+  end
+
   private
 
   def analyze(source)

@@ -56,8 +56,8 @@ module Spinelize
       return emit_native(node, ctx) if ctx.mode == :native
 
       case node
-      when Prism::ClassNode then refuse(node, "nested class")
-      when Prism::ModuleNode then refuse(node, "nested module")
+      when Prism::ClassNode then refuse(node, "class nested in a class that needs SZObj")
+      when Prism::ModuleNode then refuse(node, "module nested in a class that needs SZObj")
       when Prism::DefNode then emit_def(node, ctx)
       when Prism::CallNode then emit_call(node, ctx)
       when Prism::SuperNode, Prism::ForwardingSuperNode then emit_super(node, ctx)
@@ -137,30 +137,31 @@ module Spinelize
 
     def emit_namespace(node, name)
       kind = node.is_a?(Prism::ClassNode) ? "class" : "module"
-      refuse(node, "nested #{kind}") if name.include?("::")
+      refuse(node, "#{kind} nested in a class that needs SZObj") if @analysis.szobj?(name.rpartition("::").first)
+      ref = slice(node.constant_path)
       head =
         if node.is_a?(Prism::ClassNode)
-          open_namespace(node, name, :class, "sz_class(#{name.inspect}, #{superclass_name(node, name)})")
+          open_namespace(node, name, ref, :class, "sz_class(#{name.inspect}, #{superclass_name(node, name)})")
         else
-          open_namespace(node, name, :module, "sz_module(#{name.inspect})")
+          open_namespace(node, name, ref, :module, "sz_module(#{name.inspect})")
         end
-      head + (node.body ? emit(node.body, Ctx.new(:class, name)) : "")
+      head + (node.body ? emit(node.body, Ctx.new(:class, ref)) : "")
     end
 
     def superclass_name(node, name)
       return "nil" unless node.superclass
 
       sup = @analysis.classes[name].superclass
-      return sup if sup.is_a?(String) && @analysis.szobj?(sup)
+      return slice(node.superclass) if sup.is_a?(String) && @analysis.szobj?(sup)
 
       refuse(node, "superclass that is not a user class (#{node.superclass.slice})")
     end
 
-    def open_namespace(node, name, kind, create)
+    def open_namespace(node, name, ref, kind, create)
       case @opened[name]
       when nil
         @opened[name] = kind
-        "#{name} = #{create}\n"
+        "#{ref} = #{create}\n"
       when kind then "# reopen #{name}\n"
       else refuse(node, "#{name} is not a #{kind}")
       end
