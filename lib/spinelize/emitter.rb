@@ -15,9 +15,13 @@ module Spinelize
                    extend include prepend alias_method private protected public module_function
                    instance_eval instance_exec class_eval module_eval eval binding method
                    remove_method undef_method const_get const_set].freeze
+    CONSTANT_WRITES = [Prism::ConstantWriteNode, Prism::ConstantOrWriteNode, Prism::ConstantAndWriteNode,
+                       Prism::ConstantOperatorWriteNode, Prism::ConstantTargetNode, Prism::ConstantPathWriteNode,
+                       Prism::ConstantPathOrWriteNode, Prism::ConstantPathAndWriteNode,
+                       Prism::ConstantPathOperatorWriteNode, Prism::ConstantPathTargetNode].freeze
 
     # mode: :native / :class / :method / :dm
-    Ctx = Struct.new(:mode, :cls, :meth, :params)
+    Ctx = Struct.new(:mode, :cls, :meth, :params, :nesting)
 
     def initialize(source, filename, analysis)
       @src = source.b
@@ -27,7 +31,7 @@ module Spinelize
       @dirty = {}.compare_by_identity
     end
 
-    def emit_program(node) = emit(node, Ctx.new(:native)).force_encoding("UTF-8")
+    def emit_program(node) = emit(node, Ctx.new(:native, nil, nil, nil, [])).force_encoding("UTF-8")
 
     private
 
@@ -56,8 +60,9 @@ module Spinelize
       return emit_native(node, ctx) if ctx.mode == :native
 
       case node
-      when Prism::ClassNode then refuse(node, "class nested in a class that needs SZObj")
-      when Prism::ModuleNode then refuse(node, "module nested in a class that needs SZObj")
+      when Prism::ClassNode, Prism::ModuleNode then emit_native(node, Ctx.new(:native, nil, nil, nil, ctx.nesting))
+      when Prism::ConstantReadNode, Prism::ConstantPathNode then emit_constant(node, ctx)
+      when *CONSTANT_WRITES then emit_constant_write(node, ctx)
       when Prism::DefNode then emit_def(node, ctx)
       when Prism::CallNode then emit_call(node, ctx)
       when Prism::SuperNode, Prism::ForwardingSuperNode then emit_super(node, ctx)
@@ -85,9 +90,13 @@ module Spinelize
       case node
       when Prism::ClassNode, Prism::ModuleNode
         name = @analysis.class_name(node)
-        @analysis.szobj?(name) ? emit_namespace(node, name) : passthrough(node, ctx)
+        return emit_namespace(node, name, ctx) if @analysis.szobj?(name)
+
+        passthrough(node, Ctx.new(:native, nil, nil, nil, ctx.nesting + [name]))
       when Prism::CallNode
         node.receiver && sends?(node, ctx) ? emit_send(node, ctx) : passthrough(node, ctx)
+      when Prism::ConstantReadNode, Prism::ConstantPathNode then emit_constant(node, ctx)
+      when *CONSTANT_WRITES then emit_constant_write(node, ctx)
       else passthrough(node, ctx)
       end
     end
@@ -102,7 +111,49 @@ module Spinelize
       case node
       when Prism::ClassNode, Prism::ModuleNode then @analysis.szobj?(@analysis.class_name(node))
       when Prism::CallNode then !node.receiver.nil? && sends?(node, Ctx.new(:native))
+      when Prism::ConstantReadNode, Prism::ConstantPathNode then hidden_reference?(node)
+      when *CONSTANT_WRITES then hidden_write?(node)
       else false
+      end
+    end
+
+    def hidden_reference?(node) = @analysis.constant_ref(node)&.any? { |name| @analysis.hidden?(name) } || false
+
+    def hidden_write?(node)
+      name = @analysis.constant_write(node)
+      !name.nil? && @analysis.hidden?(name)
+    end
+
+    def const_expr(full, nesting, write: false)
+      parts = full.split("::")
+      depth = (1...parts.size).find { |n| @analysis.szobj?(parts.first(n).join("::")) }
+      return nesting.empty? ? full : "::#{full}" unless depth
+
+      container = parts.first(depth - 1).join("::")
+      local = parts.drop(depth - 1).join("__")
+      here = write ? container == (nesting.last || "") : container.empty? || nesting.include?(container)
+      return local if here
+
+      container.empty? ? "Object::#{local}" : "#{container}::#{local}"
+    end
+
+    def emit_constant(node, ctx)
+      return passthrough(node, ctx) unless hidden_reference?(node)
+
+      *rest, last = @analysis.constant_ref(node).map { |name| const_expr(name, ctx.nesting) }
+      return last if rest.empty?
+
+      "(#{rest.map { |e| "defined?(#{e}) ? #{e} : " }.join}#{last})"
+    end
+
+    def emit_constant_write(node, ctx)
+      return passthrough(node, ctx) unless hidden_write?(node)
+
+      target = const_expr(@analysis.constant_write(node), ctx.nesting, write: true)
+      case node
+      when Prism::ConstantWriteNode, Prism::ConstantPathWriteNode then "#{target} = #{emit(node.value, ctx)}"
+      when Prism::ConstantTargetNode, Prism::ConstantPathTargetNode then target
+      else refuse(node, "compound assignment to a constant inside a class that needs SZObj")
       end
     end
 
@@ -135,24 +186,25 @@ module Spinelize
       "sz_send(#{r}, #{node.name.inspect}, #{args_array(node, ctx)})"
     end
 
-    def emit_namespace(node, name)
-      kind = node.is_a?(Prism::ClassNode) ? "class" : "module"
-      refuse(node, "#{kind} nested in a class that needs SZObj") if @analysis.szobj?(name.rpartition("::").first)
-      ref = slice(node.constant_path)
+    def emit_namespace(node, name, ctx)
+      ref = @analysis.hidden?(name) ? const_expr(name, ctx.nesting, write: true) : slice(node.constant_path)
       head =
         if node.is_a?(Prism::ClassNode)
-          open_namespace(node, name, ref, :class, "sz_class(#{name.inspect}, #{superclass_name(node, name)})")
+          create = "sz_class(#{name.inspect}, #{superclass_name(node, name, ctx)})"
+          open_namespace(node, name, ref, :class, create)
         else
           open_namespace(node, name, ref, :module, "sz_module(#{name.inspect})")
         end
-      head + (node.body ? emit(node.body, Ctx.new(:class, ref)) : "")
+      head + (node.body ? emit(node.body, Ctx.new(:class, ref, nil, nil, ctx.nesting)) : "")
     end
 
-    def superclass_name(node, name)
+    def superclass_name(node, name, ctx)
       return "nil" unless node.superclass
 
       sup = @analysis.classes[name].superclass
-      return slice(node.superclass) if sup.is_a?(String) && @analysis.szobj?(sup)
+      if sup.is_a?(String) && @analysis.szobj?(sup)
+        return @analysis.hidden?(sup) ? const_expr(sup, ctx.nesting) : slice(node.superclass)
+      end
 
       refuse(node, "superclass that is not a user class (#{node.superclass.slice})")
     end
@@ -209,7 +261,7 @@ module Spinelize
 
       refuse(node, "nested def") unless ctx.mode == :class
       lines, info = prologue(node.parameters, node)
-      body = emit(node.body, Ctx.new(:method, ctx.cls, node.name, info))
+      body = emit(node.body, Ctx.new(:method, ctx.cls, node.name, info, ctx.nesting))
       define(ctx.cls, node.name.inspect, lines, body)
     end
 
@@ -217,7 +269,7 @@ module Spinelize
       refuse(node, "def self.x") unless node.receiver.is_a?(Prism::SelfNode) && ctx.mode == :class
       lines, info = prologue(node.parameters, node)
       owner = "#{ctx.cls}.klass"
-      body = emit(node.body, Ctx.new(:method, owner, node.name, info))
+      body = emit(node.body, Ctx.new(:method, owner, node.name, info, ctx.nesting))
       define(owner, node.name.inspect, lines, body)
     end
 
@@ -228,7 +280,7 @@ module Spinelize
       params = blk.parameters
       refuse(node, "numbered/it parameters") if params && !params.is_a?(Prism::BlockParametersNode)
       lines, info = prologue(params&.parameters, node)
-      body = emit(blk.body, Ctx.new(:dm, ctx.cls, nil, info))
+      body = emit(blk.body, Ctx.new(:dm, ctx.cls, nil, info, ctx.nesting))
       define(ctx.cls, "(#{emit(args[0], ctx)}).to_sym", lines, body)
     end
 

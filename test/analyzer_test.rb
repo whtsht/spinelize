@@ -245,12 +245,45 @@ class AnalyzerTest < Minitest::Test
     RUBY
   end
 
-  def test_does_not_propagate_to_a_nested_class
-    assert_szobj %w[Dyn], <<~RUBY
+  def test_propagates_to_a_nested_class
+    assert_szobj %w[Dyn Dyn::Inner Dyn::Inner::Deep], <<~RUBY
       class Dyn
         def method_missing(name, *args) = name
 
         class Inner
+          module Deep
+          end
+        end
+      end
+    RUBY
+  end
+
+  def test_propagates_to_a_class_nested_with_a_compact_path
+    assert_szobj %w[Dyn Dyn::Inner], <<~RUBY
+      #{DYN}
+      class Dyn::Inner
+      end
+    RUBY
+  end
+
+  def test_does_not_propagate_from_a_nested_class_to_the_outer_class
+    assert_szobj %w[Outer::Dyn], <<~RUBY
+      module Outer
+        class Dyn
+          def method_missing(name, *args) = name
+        end
+      end
+    RUBY
+  end
+
+  def test_propagates_from_a_nested_class_to_its_superclass
+    assert_szobj %w[Base Dyn Dyn::Inner], <<~RUBY
+      class Base
+      end
+
+      #{DYN}
+      class Dyn
+        class Inner < Base
         end
       end
     RUBY
@@ -496,6 +529,85 @@ class AnalyzerTest < Minitest::Test
     assert_equal({ "Dyn.a" => "Outer::Dyn", "Dyn.b" => "Dyn" }, calls)
   end
 
+  def test_lists_the_candidates_of_a_constant_reference_in_lookup_order
+    result = analyze(<<~RUBY)
+      Y = 0
+
+      module Outer
+        class Base
+          def method_missing(name, *args) = name
+        end
+
+        class Dyn < Base
+          def show = Y
+        end
+      end
+
+      class Outer::Base
+        Y = 1
+      end
+
+      module Outer
+        Y = 2
+      end
+
+      class Outer::Dyn
+        Y = 3
+      end
+    RUBY
+    assert_equal [%w[Outer::Dyn::Y Outer::Y Outer::Base::Y Y]], constant_refs(result)["Y"]
+  end
+
+  def test_a_scoped_reference_into_a_class_lists_its_ancestors
+    result = analyze(<<~RUBY)
+      class Base
+        N = 1
+      end
+
+      class Sub < Base
+      end
+
+      Sub::N
+      Sub::NOPE
+      Missing::N
+    RUBY
+    assert_equal({ "Base" => [%w[Base]], "Sub" => [%w[Sub], %w[Sub]], "Sub::N" => [%w[Base::N]],
+                   "Sub::NOPE" => [%w[Sub::NOPE]] }, constant_refs(result))
+  end
+
+  def test_records_the_full_names_of_constant_writes
+    result = analyze(<<~RUBY)
+      module M
+        class A
+          N = 1
+          X, Y = 2, 3
+        end
+      end
+
+      M::A::Z = 4
+      M::A::W ||= 5
+    RUBY
+    writes = result.constant_writes.to_h { |node, name| [node.slice[/\A[\w:]+/], name] }
+    assert_equal({ "N" => "M::A::N", "X" => "M::A::X", "Y" => "M::A::Y", "M::A::Z" => "M::A::Z",
+                   "M::A::W" => "M::A::W" }, writes)
+  end
+
+  def test_a_name_inside_a_class_that_needs_szobj_is_hidden
+    result = analyze(<<~RUBY)
+      module Outer
+        class Dyn
+          def method_missing(name, *args) = name
+
+          N = 1
+        end
+      end
+    RUBY
+    refute result.hidden?("Outer")
+    refute result.hidden?("Outer::Dyn")
+    assert result.hidden?("Outer::Dyn::N")
+    assert result.hidden?("Outer::Dyn::Inner::M")
+  end
+
   private
 
   def analyze(source)
@@ -510,5 +622,9 @@ class AnalyzerTest < Minitest::Test
 
   def assert_dynamic(expected, source)
     assert_equal expected, analyze(source).dynamic_calls.map(&:slice)
+  end
+
+  def constant_refs(result)
+    result.constant_refs.group_by { |node, _| node.slice }.transform_values { |pairs| pairs.map(&:last) }
   end
 end

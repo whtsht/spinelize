@@ -28,8 +28,18 @@ module Spinelize
 
     Scope = Struct.new(:nesting, :owner, :singleton, :in_def, :module_function)
 
-    Result = Struct.new(:classes, :szobj_classes, :dynamic_calls, :receiver_constants, :class_names) do
+    Result = Struct.new(:classes, :szobj_classes, :dynamic_calls, :receiver_constants, :class_names,
+                        :constant_refs, :constant_writes) do
       def szobj?(name) = szobj_classes.include?(name)
+
+      def hidden?(name)
+        parts = name.split("::")
+        (1...parts.size).any? { |n| szobj?(parts.first(n).join("::")) }
+      end
+
+      def constant_ref(node) = constant_refs[node]
+
+      def constant_write(node) = constant_writes[node]
 
       def dynamic_call?(node) = dynamic_calls.include?(node)
 
@@ -51,6 +61,8 @@ module Spinelize
       @pending_supers = []
       @pending_mixins = []
       @pending_receivers = []
+      @pending_constants = []
+      @constant_writes = {}.compare_by_identity
       @candidates = []
     end
 
@@ -60,7 +72,7 @@ module Spinelize
       szobj = propagate(@mark_all ? @classes.keys : @marked)
       calls = Set.new.compare_by_identity
       @candidates.each { |call, name| calls << call if dynamic?(call, name) }
-      Result.new(@classes, szobj, calls, @receiver_constants, @class_names)
+      Result.new(@classes, szobj, calls, @receiver_constants, @class_names, @constant_refs, @constant_writes)
     end
 
     private
@@ -73,17 +85,32 @@ module Spinelize
       when Prism::DefNode then visit_def(node, scope)
       when Prism::AliasMethodNode then visit_alias(node, scope)
       when Prism::CallNode then visit_call(node, scope)
-      when Prism::ConstantWriteNode, Prism::ConstantOrWriteNode
-        @assigned << [scope.nesting.last, node.name].compact.join("::")
+      when Prism::ConstantWriteNode, Prism::ConstantOrWriteNode, Prism::ConstantAndWriteNode,
+           Prism::ConstantOperatorWriteNode, Prism::ConstantTargetNode
+        assign(node, [scope.nesting.last, node.name].compact.join("::"))
         visit_children(node, scope)
-      when Prism::ConstantPathWriteNode
-        @assigned << definition_name(node.target, scope.nesting)
+      when Prism::ConstantPathWriteNode, Prism::ConstantPathOrWriteNode, Prism::ConstantPathAndWriteNode,
+           Prism::ConstantPathOperatorWriteNode
+        assign(node, definition_name(node.target, scope.nesting))
+        visit(node.target.parent, scope) if node.target.parent
+        visit(node.value, scope)
+      when Prism::ConstantPathTargetNode
+        assign(node, definition_name(node, scope.nesting))
+        visit(node.parent, scope) if node.parent
+      when Prism::ConstantReadNode then @pending_constants << [node, scope.nesting]
+      when Prism::ConstantPathNode
+        @pending_constants << [node, scope.nesting]
         visit_children(node, scope)
       else visit_children(node, scope)
       end
     end
 
     def visit_children(node, scope) = node.compact_child_nodes.each { |c| visit(c, scope) }
+
+    def assign(node, name)
+      @assigned << name
+      @constant_writes[node] = name
+    end
 
     def visit_namespace(node, kind, scope)
       name = definition_name(node.constant_path, scope.nesting)
@@ -283,42 +310,41 @@ module Spinelize
     def definition_name(path, nesting)
       case path
       when Prism::ConstantReadNode then [nesting.last, path.name].compact.join("::")
-      when Prism::ConstantPathNode
+      when Prism::ConstantPathNode, Prism::ConstantPathTargetNode
         return path.name.to_s unless path.parent
 
         "#{lookup(path.parent, nesting) || path.parent.slice}::#{path.name}"
       end
     end
 
-    def lookup(node, nesting)
-      case node
-      when Prism::ConstantReadNode
-        nesting.reverse_each do |scope|
-          name = "#{scope}::#{node.name}"
-          return name if known_constant?(name)
+    def lookup(node, nesting) = candidates(node, nesting).first
+
+    def candidates(node, nesting)
+      names =
+        case node
+        when Prism::ConstantReadNode
+          inherited = nesting.empty? ? [] : members(ancestors(nesting.last, Set.new), node.name)
+          members(nesting.reverse, node.name) + inherited + [node.name.to_s]
+        when Prism::ConstantPathNode
+          return [node.name.to_s].select { |name| known_constant?(name) } unless node.parent
+
+          parent = lookup(node.parent, nesting)
+          return [] unless parent
+
+          @classes.key?(parent) ? members(ancestors(parent, Set.new), node.name) : ["#{parent}::#{node.name}"]
+        else []
         end
-        inherited = nesting.last && inherited_constant(nesting.last, node.name)
-        return inherited if inherited
-
-        known_constant?(node.name.to_s) ? node.name.to_s : nil
-      when Prism::ConstantPathNode
-        return (known_constant?(node.name.to_s) ? node.name.to_s : nil) unless node.parent
-
-        parent = lookup(node.parent, nesting)
-        return unless parent
-        return inherited_constant(parent, node.name) if @classes.key?(parent)
-
-        name = "#{parent}::#{node.name}"
-        name if known_constant?(name)
-      end
+      names.uniq.select { |name| known_constant?(name) }
     end
 
-    def inherited_constant(owner, name)
-      ancestors(owner, Set.new).each do |mod|
-        full = "#{mod}::#{name}"
-        return full if known_constant?(full)
-      end
-      nil
+    def members(scopes, name) = scopes.map { |scope| "#{scope}::#{name}" }
+
+    def reference_names(node, nesting)
+      names = candidates(node, nesting)
+      return names unless names.empty? && node.is_a?(Prism::ConstantPathNode) && node.parent
+
+      parent = lookup(node.parent, nesting)
+      @classes.key?(parent) ? ["#{parent}::#{node.name}"] : []
     end
 
     def ancestors(name, seen)
@@ -352,6 +378,11 @@ module Spinelize
         name = lookup(node, nesting)
         @receiver_constants[call] = name if name
       end
+      @constant_refs = {}.compare_by_identity
+      @pending_constants.each do |node, nesting|
+        names = reference_names(node, nesting)
+        @constant_refs[node] = names unless names.empty?
+      end
     end
 
     def superclass_of(node, nesting)
@@ -376,6 +407,8 @@ module Spinelize
           edges[info.name] << other
           edges[other] << info.name
         end
+        outer = info.name.rpartition("::").first
+        edges[outer] << info.name if @classes.key?(outer)
       end
       result = Set.new(seeds)
       queue = result.to_a

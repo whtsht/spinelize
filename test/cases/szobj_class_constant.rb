@@ -1,4 +1,3 @@
-# constants in the body of a class that needs SZObj become top-level constants (two such classes share one)
 class A
   N = 1
 
